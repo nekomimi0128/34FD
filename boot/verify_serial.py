@@ -92,26 +92,55 @@ def main():
         ok &= check("banner", ser.expect(b"34FD kernel\r\n"))
         ok &= check("first prompt", ser.expect(b"34> "))
 
-        ser.send(b"hi\r")                      # CR enter
-        ok &= check("echo hi + new prompt",
-                    ser.expect(b"hi\r\n34> "))
+        ser.send(b"hi\r")                      # CR enter, unknown cmd
+        ok &= check("echo hi + unknown error + new prompt",
+                    ser.expect(b"hi\r\n? hi\r\n34> "))
 
         ser.send(b"34x\x7f\r")                 # DEL erases the x
-        ok &= check("echo 34x, DEL erase, new prompt",
-                    ser.expect(b"34x\x08 \x08\r\n34> "))
+        ok &= check("echo 34x, DEL erase, unknown 34, new prompt",
+                    ser.expect(b"34x\x08 \x08\r\n? 34\r\n34> "))
 
         ser.send(b"ab\x08c\n")                 # BS erases b, LF enter
-        ok &= check("echo ab, BS erase, c, LF enter, new prompt",
-                    ser.expect(b"ab\x08 \x08c\r\n34> "))
+        ok &= check("echo ab, BS erase, c, LF enter, unknown ac",
+                    ser.expect(b"ab\x08 \x08c\r\n? ac\r\n34> "))
 
         ser.send(b"crlf\r\n")                  # CRLF = one enter
-        ok &= check("CRLF single enter + new prompt",
-                    ser.expect(b"crlf\r\n34> "))
+        ok &= check("CRLF single enter + unknown + new prompt",
+                    ser.expect(b"crlf\r\n? crlf\r\n34> "))
         # a second prompt would mean CRLF was counted twice
         time.sleep(0.5)
         ser._pump(time.monotonic() + 0.2)
         ok &= check("no double prompt after CRLF",
                     b"34>" not in ser.buf)
+
+        ser.send(b"help\r")
+        ok &= check("help lists all commands",
+                    ser.expect(b"help\r\n"
+                               b"go my li cr dl te td se\r\n"
+                               b"co aw rn fr fm sr pr vr\r\n"
+                               b"rb st wt clr by help pk\r\n"
+                               b"34> "))
+
+        ser.send(b'pr "hello 34"\r')
+        ok &= check("pr quoted",
+                    ser.expect(b'pr "hello 34"\r\nhello 34\r\n34> '))
+
+        ser.send(b"pr plain text here\r")
+        ok &= check("pr unquoted rest of line",
+                    ser.expect(b"pr plain text here\r\n"
+                               b"plain text here\r\n34> "))
+
+        ser.send(b"pr\r")
+        ok &= check("pr with no argument prints empty line",
+                    ser.expect(b"pr\r\n\r\n34> "))
+
+        ser.send(b"zz top\r")
+        ok &= check("unknown command with argument",
+                    ser.expect(b"zz top\r\n? zz\r\n34> "))
+
+        ser.send(b"\r")
+        ok &= check("empty line just reprompts",
+                    ser.expect(b"\r\n34> "))
 
         ser.send(b"\x01x")                     # Ctrl+A x: quit QEMU
         try:

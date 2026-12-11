@@ -1,4 +1,4 @@
-; 34FD kernel (stage 3 prototype: serial console)
+; 34FD kernel (stage 4 prototype: help / pr commands)
 ; 16-bit real mode. The boot sector loads this at 1000:0000 and
 ; jumps here with the boot drive number in DL.
 ;
@@ -10,12 +10,15 @@
 ; Enter is CR or LF (a CRLF pair counts once). Backspace and DEL
 ; erase one character but never eat into the prompt.
 ;
-; No commands, no 34xFS yet: this only proves the console works.
+; Typed lines are buffered (max 127 chars) and interpreted on
+; Enter. Implemented commands: help, pr. Anything else gets a
+; short "? <word>" error. No 34xFS yet.
 
         bits 16
         org  0x0000
 
 COM1    equ 0x3F8
+LINE_MAX equ 127
 
 start:
         cli
@@ -73,9 +76,14 @@ prompt:
         jb   .read_key
         cmp  al, 0x7E
         ja   .read_key
+        cmp  byte [line_len], LINE_MAX
+        jae  .read_key         ; buffer full: ignore
 
-        call putc              ; echo printable character
+        xor  bx, bx
+        mov  bl, [line_len]
+        mov  [line_buf+bx], al
         inc  byte [line_len]
+        call putc              ; echo printable character
         jmp  .read_key
 
 .lf:
@@ -91,6 +99,10 @@ prompt:
 .enter:
         mov  si, msg_crlf
         call print
+        xor  bx, bx
+        mov  bl, [line_len]
+        mov  byte [line_buf+bx], 0   ; NUL-terminate the line
+        call exec_line
         jmp  prompt
 
 .backspace:
@@ -104,6 +116,110 @@ prompt:
         mov  al, 0x08
         call putc
         jmp  .read_key
+
+; interpret line_buf as a command
+exec_line:
+        mov  si, line_buf
+.skip_lead:
+        cmp  byte [si], ' '
+        jne  .word
+        inc  si
+        jmp  .skip_lead
+.word:
+        cmp  byte [si], 0
+        je   .done             ; empty line
+        mov  [cmd_ptr], si
+        mov  di, cmd_help
+        call word_eq
+        je   .do_help
+        mov  si, [cmd_ptr]
+        mov  di, cmd_pr
+        call word_eq
+        je   .do_pr
+        ; unknown command: "? <word>"
+        mov  si, msg_unknown
+        call print
+        mov  si, [cmd_ptr]
+.unknown_loop:
+        lodsb
+        test al, al
+        jz   .unknown_done
+        cmp  al, ' '
+        je   .unknown_done
+        call putc
+        jmp  .unknown_loop
+.unknown_done:
+        mov  si, msg_crlf
+        call print
+.done:
+        ret
+
+.do_help:
+        mov  si, msg_help
+        call print
+        ret
+
+.do_pr:
+        ; SI points just past "pr"; skip spaces
+.pr_skip:
+        cmp  byte [si], ' '
+        jne  .pr_arg
+        inc  si
+        jmp  .pr_skip
+.pr_arg:
+        cmp  byte [si], '"'
+        je   .pr_quoted
+.pr_plain:                     ; print the rest of the line as-is
+        lodsb
+        test al, al
+        jz   .pr_done
+        call putc
+        jmp  .pr_plain
+.pr_quoted:                    ; print until closing quote or NUL
+        inc  si
+.pr_qloop:
+        lodsb
+        test al, al
+        jz   .pr_done
+        cmp  al, '"'
+        je   .pr_done
+        call putc
+        jmp  .pr_qloop
+.pr_done:
+        mov  si, msg_crlf
+        call print
+        ret
+
+; compare word at DS:SI with NUL-terminated string at DS:DI.
+; ZF=1 if equal and the word ends there (space or NUL).
+; On return SI points just past the matched word.
+word_eq:
+        push si
+        push di
+.loop:
+        mov  al, [di]
+        test al, al
+        jz   .end_of_cmd
+        cmp  al, [si]
+        jne  .no
+        inc  si
+        inc  di
+        jmp  .loop
+.end_of_cmd:
+        cmp  byte [si], 0
+        je   .yes
+        cmp  byte [si], ' '
+        je   .yes
+.no:
+        pop  di
+        pop  si
+        or   al, 1             ; ZF=0
+        ret
+.yes:
+        pop  di
+        add  sp, 2             ; drop saved SI, keep advanced SI
+        xor  al, al            ; ZF=1
+        ret
 
 ; initialise COM1: 115200 baud, 8 data bits, no parity, 1 stop bit
 serial_init:
@@ -180,7 +296,16 @@ putc:
 msg_banner: db "34FD kernel", 0x0D, 0x0A, 0
 msg_prompt: db "34> ", 0
 msg_crlf:   db 0x0D, 0x0A, 0
+msg_unknown: db "? ", 0
+cmd_help:   db "help", 0
+cmd_pr:     db "pr", 0
+msg_help:
+        db "go my li cr dl te td se", 0x0D, 0x0A
+        db "co aw rn fr fm sr pr vr", 0x0D, 0x0A
+        db "rb st wt clr by help pk", 0x0D, 0x0A, 0
 boot_drive: db 0
 line_len:   db 0
 skip_lf:    db 0
 putc_char:  db 0
+cmd_ptr:    dw 0
+line_buf:   times LINE_MAX+1 db 0

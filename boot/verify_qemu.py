@@ -124,7 +124,7 @@ def main():
     print(report)
 
     ok = (boot_rows[:2] == ["34FD kernel", "34>"] and
-          echo_rows[:3] == ["34FD kernel", "34> hi", "34> 34"])
+          echo_rows[:4] == ["34FD kernel", "34> hi", "? hi", "34> 34"])
     print("CHECK:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 
