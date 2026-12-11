@@ -1,13 +1,30 @@
-; 34FD boot sector prototype
+; 34FD boot sector (stage 2: kernel load)
 ; 16-bit real mode, BIOS boot from floppy (loaded at 0000:7C00).
-; Prints "34FD" and the "34> " prompt, echoes keyboard input.
-; Enter starts a new prompt line. Backspace erases one character
-; (but never eats into the prompt).
 ;
-; This is only a boot-sector prototype: no kernel load, no 34xFS yet.
+; Loads the kernel from the sectors right after the boot sector
+; (LBA 1..KERNEL_SECTORS) into 1000:0000 via int 13h, then jumps
+; there with the boot drive number in DL.
+;
+; KERNEL_SECTORS is passed by build.sh (-DKERNEL_SECTORS=n) from the
+; actual kernel.bin size, so the kernel can grow without touching
+; this file. Default 1 keeps a bare `nasm boot.asm` working.
+;
+; Sectors are read one at a time with LBA->CHS conversion
+; (1.44MB geometry: 80 cylinders, 2 heads, 18 sectors/track), so
+; reads crossing track/head boundaries work on real hardware too.
+; Each sector gets 3 attempts with a disk reset in between.
+; On failure: prints an error and halts.
 
         bits 16
         org  0x7C00
+
+%ifndef KERNEL_SECTORS
+%define KERNEL_SECTORS 1
+%endif
+
+KERNEL_SEG   equ 0x1000
+SECTORS_PER_TRACK equ 18
+HEADS        equ 2
 
 start:
         cli
@@ -20,79 +37,80 @@ start:
         cld
         mov  [boot_drive], dl  ; BIOS passes the boot drive in DL
 
-        ; 80x25 colour text mode (also clears the screen)
-        mov  ax, 0x0003
+        ; load KERNEL_SECTORS sectors starting at LBA 1 -> 1000:0000
+        mov  ax, KERNEL_SEG
+        mov  es, ax
+        mov  word [lba], 1
+        mov  word [remaining], KERNEL_SECTORS
+
+.load_sector:
+        mov  byte [retries], 3
+
+.try_read:
+        ; LBA -> CHS: sector = LBA % 18 + 1
+        ;             head   = (LBA / 18) % 2
+        ;             cyl    = (LBA / 18) / 2
+        mov  ax, [lba]
+        xor  dx, dx
+        mov  bx, SECTORS_PER_TRACK
+        div  bx                ; AX = LBA/18, DX = LBA%18
+        inc  dx
+        mov  cl, dl            ; CL = sector (1..18)
+        xor  dx, dx
+        mov  bx, HEADS
+        div  bx                ; AX = cylinder, DX = head
+        mov  ch, al            ; CH = cylinder low 8 bits (<=79)
+        mov  dh, dl            ; DH = head
+        mov  dl, [boot_drive]
+        xor  bx, bx            ; ES:BX = destination (offset always 0,
+                               ; ES advances by 0x20 per sector)
+        mov  ax, 0x0201        ; int 13h AH=02, read 1 sector
+        int  0x13
+        jnc  .sector_ok
+
+        ; read failed: reset disk and retry
+        xor  ah, ah            ; int 13h AH=00: reset
+        mov  dl, [boot_drive]
+        int  0x13
+        dec  byte [retries]
+        jnz  .try_read
+        jmp  load_error
+
+.sector_ok:
+        inc  word [lba]
+        mov  ax, es
+        add  ax, 0x20          ; next 512 bytes
+        mov  es, ax
+        dec  word [remaining]
+        jnz  .load_sector
+
+        ; hand over to the kernel, boot drive in DL
+        mov  dl, [boot_drive]
+        jmp  KERNEL_SEG:0x0000
+
+load_error:
+        mov  ax, 0x0003        ; 80x25 colour text mode (clears screen)
         int  0x10
-
-        mov  si, msg_banner
-        call print
-
-prompt:
-        mov  byte [line_len], 0
-        mov  si, msg_prompt
-        call print
-
-.read_key:
-        xor  ah, ah            ; int 16h AH=00: wait for key
-        int  0x16              ; AL = ASCII, AH = scancode
-
-        cmp  al, 0x0D          ; Enter
-        je   .enter
-        cmp  al, 0x08          ; Backspace
-        je   .backspace
-        cmp  al, 0x20          ; ignore control / function keys
-        jb   .read_key
-        cmp  al, 0x7E
-        ja   .read_key
-
-        call putc              ; echo printable character
-        inc  byte [line_len]
-        jmp  .read_key
-
-.enter:
-        mov  si, msg_crlf
-        call print
-        jmp  prompt
-
-.backspace:
-        cmp  byte [line_len], 0
-        je   .read_key         ; nothing typed: keep the prompt intact
-        dec  byte [line_len]
-        mov  al, 0x08          ; move back, overwrite with space, move back
-        call putc
-        mov  al, ' '
-        call putc
-        mov  al, 0x08
-        call putc
-        jmp  .read_key
-
-; print NUL-terminated string at DS:SI
-print:
+        mov  si, msg_error
+.print:
         lodsb
         test al, al
-        jz   .done
-        call putc
-        jmp  print
-.done:
-        ret
-
-; print character in AL (BIOS teletype)
-putc:
-        push ax
-        push bx
+        jz   .halt
         mov  ah, 0x0E
-        xor  bh, bh            ; page 0
-        mov  bl, 0x07          ; light grey on black
+        xor  bh, bh
+        mov  bl, 0x07
         int  0x10
-        pop  bx
-        pop  ax
-        ret
+        jmp  .print
+.halt:
+        cli
+        hlt
+        jmp  .halt
 
-msg_banner: db "34FD", 0x0D, 0x0A, 0
-msg_prompt: db "34> ", 0
-msg_crlf:   db 0x0D, 0x0A, 0
+msg_error:  db "34FD load error", 0x0D, 0x0A, 0
 boot_drive: db 0
-line_len:   db 0
+retries:    db 0
+lba:        dw 0
+remaining:  dw 0
 
         times 510 - ($ - $$) db 0
         dw 0xAA55              ; boot signature (55 AA on disk)

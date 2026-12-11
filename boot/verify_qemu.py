@@ -123,8 +123,8 @@ def main():
     open(os.path.join(HERE, "vga-text.txt"), "w").write(report)
     print(report)
 
-    ok = (boot_rows[:2] == ["34FD", "34>"] and
-          echo_rows[:3] == ["34FD", "34> hi", "34> 34"])
+    ok = (boot_rows[:2] == ["34FD kernel", "34>"] and
+          echo_rows[:3] == ["34FD kernel", "34> hi", "34> 34"])
     print("CHECK:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 
